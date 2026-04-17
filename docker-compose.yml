@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  terraform-analyzer:
+    build: .
+    container_name: terraform-analyzer
+    environment:
+      - CLAUDE_API_KEY=${CLAUDE_API_KEY}
+      - GPT_API_KEY=${GPT_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    volumes:
+      - ./terraform:/terraform:ro
+      - ./reports:/app/reports
+    command: analyze /terraform --output /app/reports/analysis.json
+
+  # Optional: Nginx for serving reports
+  nginx:
+    image: nginx:latest
+    container_name: terraform-analyzer-reports
+    ports:
+      - "8080:80"
+    volumes:
+      - ./reports:/usr/share/nginx/html:ro
+    depends_on:
+      - terraform-analyzer

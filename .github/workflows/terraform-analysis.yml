@@ -1,0 +1,100 @@
+name: Terraform Analysis on Push
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - '**.tf'
+      - 'terraform/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - '**.tf'
+      - 'terraform/**'
+
+jobs:
+  terraform-analysis:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: 1.5.0
+
+      - name: Run Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Run Terraform Validate
+        run: |
+          for dir in $(find . -name "*.tf" | xargs dirname | sort | uniq); do
+            terraform -chdir="$dir" init -backend=false || true
+            terraform -chdir="$dir" validate || true
+          done
+
+      - name: Run Terraform Analyzer
+        env:
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+        run: |
+          python -m terraform_analyzer.cli analyze . --provider claude \
+            --output terraform_analysis_report.json --format json
+
+      - name: Upload Analysis Report
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: terraform-analysis-report
+          path: terraform_analysis_report.json
+
+      - name: Comment PR with Analysis
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            const report = JSON.parse(fs.readFileSync('terraform_analysis_report.json', 'utf8'));
+            
+            const comment = `## 📊 Terraform Analysis Report
+
+### Validation
+- ❌ Errors: ${report.validation.errors.length}
+- ⚠️ Warnings: ${report.validation.warnings.length}
+
+### Cost Estimation
+- 💰 Estimated Monthly: $${report.cost_analysis.estimated_monthly_cost.toFixed(2)}
+- 📅 Estimated Annual: $${report.cost_analysis.estimated_annual_cost.toFixed(2)}
+
+### AI Recommendations
+**Cost Optimization Suggestions:**
+${report.ai_recommendations.cost_optimization_suggestions.slice(0, 3).map(s => \`- \${s}\`).join('\n')}
+
+[View Full Report](${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID})
+            `;
+            
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment
+            });
